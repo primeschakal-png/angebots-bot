@@ -47,6 +47,7 @@ try:
         Datenbank,
         Marktguru,
         MarktguruFehler,
+        fasse_dubletten,
         pruefe_alarme,
     )
 except Exception:
@@ -100,6 +101,13 @@ def angebot_json(a: Angebot) -> dict:
         "gueltig": a.gueltig_text,
         "karte": a.nur_mit_karte,
         "bild": a.bild,
+        # Rohwerte zum Sortieren und Filtern in der Oberfläche
+        "preis_wert": a.preis,
+        "grundpreis_wert": a.grundpreis if a.grundpreis_text else None,
+        "einheit": a.einheit,
+        "bis": a.gueltig_bis.isoformat() if a.gueltig_bis else "",
+        "kategorien": a.kategorien,
+        "alle_ids": [a.id] + a.weitere_ids,
     }
 
 
@@ -161,7 +169,7 @@ class Api:
         except Exception as ex:  # Netzwerk o.ä., Programm soll nicht abstürzen
             log.exception("Suche '%s'", begriff)
             return {"ok": False, "fehler": f"Unerwarteter Fehler: {ex}"}
-        return {"ok": True, "angebote": [angebot_json(a) for a in angebote]}
+        return {"ok": True, "angebote": [angebot_json(a) for a in fasse_dubletten(angebote)]}
 
     # -- Merkliste -----------------------------------------------------------
     def merkliste(self) -> list[dict]:
@@ -196,7 +204,7 @@ class Api:
                 {
                     "alarm_id": t.alarm_id,
                     "begriff": t.begriff,
-                    "angebote": [angebot_json(a) for a in t.angebote],
+                    "angebote": [angebot_json(a) for a in fasse_dubletten(t.angebote)],
                 }
                 for t in treffer
             ],
@@ -234,7 +242,7 @@ def hintergrund_pruefen() -> int:
         neu = [a for a in t["angebote"] if f"{t['alarm_id']}:{a['id']}" not in schon]
         if not neu:
             continue
-        schon.update(f"{t['alarm_id']}:{a['id']}" for a in neu)
+        schon.update(f"{t['alarm_id']}:{i}" for a in neu for i in a["alle_ids"])
         zeilen.append(f"{t['begriff']}: {neu[0]['markt']} {neu[0]['preis']}"
                       + (f" (+{len(neu) - 1})" if len(neu) > 1 else ""))
     if not zeilen:

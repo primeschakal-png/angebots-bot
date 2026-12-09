@@ -10,7 +10,7 @@ import os
 import re
 import sqlite3
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -129,6 +129,8 @@ class Angebot:
     gueltig_bis: datetime | None
     nur_mit_karte: bool
     bild: str = field(default="")
+    kategorien: list[str] = field(default_factory=list)
+    weitere_ids: list[int] = field(default_factory=list)  # zusammengefasste Dubletten
 
     @property
     def preis_text(self) -> str:
@@ -451,6 +453,9 @@ def _baue_angebot(o: dict) -> Angebot | None:
         gueltig_bis=max(bis) if bis else None,
         nur_mit_karte=bool(o.get("requiresLoyalityMembership")),
         bild=f"https://mg2de.b-cdn.net/api/v1/offers/{oid}/images/default/0/small.jpg",
+        kategorien=list(dict.fromkeys(
+            c.get("name") for c in o.get("categories") or [] if isinstance(c, dict) and c.get("name")
+        )),
     )
 
 
@@ -459,6 +464,27 @@ def _zahl(w) -> float | None:
         return float(w) if w is not None else None
     except (TypeError, ValueError):
         return None
+
+
+def fasse_dubletten(angebote: list[Angebot]) -> list[Angebot]:
+    """Gleiches Produkt, gleicher Preis, gleiche Laufzeit bei derselben Kette (z.B. "REWE" und
+    "REWE Dortmund") wird zu einem Eintrag; die Händlernamen werden zusammengefasst."""
+    gruppen: dict[tuple, Angebot] = {}
+    reihenfolge: list[tuple] = []
+    for a in angebote:
+        kette = (a.markt.split() or ["?"])[0].lower()
+        bis = a.gueltig_bis.date().isoformat() if a.gueltig_bis else ""
+        k = (kette, _norm(a.titel), a.preis, bis)
+        if k not in gruppen:
+            gruppen[k] = a
+            reihenfolge.append(k)
+        elif a.markt not in gruppen[k].markt.split(" / "):
+            gruppen[k] = replace(gruppen[k], markt=f"{gruppen[k].markt} / {a.markt}",
+                                 kategorien=list(dict.fromkeys(gruppen[k].kategorien + a.kategorien)),
+                                 weitere_ids=gruppen[k].weitere_ids + [a.id] + a.weitere_ids)
+        else:
+            gruppen[k] = replace(gruppen[k], weitere_ids=gruppen[k].weitere_ids + [a.id] + a.weitere_ids)
+    return [gruppen[k] for k in reihenfolge]
 
 
 def sortiere(angebote: list[Angebot]) -> list[Angebot]:
