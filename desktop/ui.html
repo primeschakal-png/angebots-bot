@@ -25,10 +25,19 @@
   button:hover { border-color: var(--akzent); }
   button.primaer { background: var(--akzent2); border-color: var(--akzent2); font-weight: 600; }
   button.primaer:hover { background: var(--akzent); }
-  .maerkte { display: flex; flex-wrap: wrap; gap: 6px; }
-  .chip { padding: 5px 10px; border-radius: 14px; border: 1px solid var(--rand); cursor: pointer;
-          user-select: none; color: var(--dim); font-size: 13px; }
-  .chip.an { background: rgba(63,185,80,.15); border-color: var(--akzent); color: var(--text); }
+  .plzzeile { display: flex; gap: 6px; }
+  .plzzeile input { flex: 1; }
+  .maerkte { max-height: 300px; overflow-y: auto; border: 1px solid var(--rand); border-radius: 6px;
+             background: var(--panel2); }
+  .markt { display: flex; align-items: center; gap: 8px; padding: 5px 8px; cursor: pointer; user-select: none; }
+  .markt:hover { background: var(--rand); }
+  .markt input { accent-color: var(--akzent); margin: 0; }
+  .markt .mname { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .markt .anz { color: var(--dim); font-size: 12px; }
+  .markt.aus .mname { color: var(--dim); }
+  .mlinks { display: flex; gap: 10px; font-size: 12px; margin-top: 6px; }
+  .mlinks a { color: var(--dim); }
+  .maerkte .hinweis { padding: 10px; color: var(--dim); font-size: 12px; }
   .klein { font-size: 12px; color: var(--dim); }
   .merk { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
   .merk:hover { background: var(--panel2); }
@@ -71,11 +80,17 @@
 <aside>
   <div>
     <h2>Postleitzahl</h2>
-    <input type="text" id="plz" maxlength="5" inputmode="numeric">
+    <div class="plzzeile">
+      <input type="text" id="plz" maxlength="5" inputmode="numeric">
+      <button id="plzok" title="Märkte für diese PLZ laden">Laden</button>
+    </div>
   </div>
   <div>
-    <h2>Märkte</h2>
-    <div class="maerkte" id="maerkte"></div>
+    <h2>Märkte bei dieser PLZ</h2>
+    <div class="maerkte" id="maerkte"><div class="hinweis">PLZ eingeben und "Laden" klicken.</div></div>
+    <div class="mlinks">
+      <a href="#" id="malle">alle</a><a href="#" id="mkeine">keine</a><a href="#" id="mneu">neu laden</a>
+    </div>
   </div>
   <div style="flex:1">
     <h2>Merkliste</h2>
@@ -102,7 +117,7 @@
 
 <script>
 const $ = s => document.querySelector(s);
-let api, zustand = { maerkte: [], alle: [] }, neueTreffer = {};
+let api, zustand = { auswahl: [], haendler: [] }, neueTreffer = {};
 
 function esc(t) { const d = document.createElement("div"); d.textContent = t ?? ""; return d.innerHTML; }
 
@@ -138,23 +153,57 @@ function zeigeAngebote(liste, neu = false) {
   box.scrollTop = 0;
 }
 
+function istGewaehlt(h) {
+  return zustand.auswahl.some(a => String(a.id) === String(h.id) || a.name === h.name);
+}
+
 function zeichneMaerkte() {
-  $("#maerkte").innerHTML = zustand.alle.map(m =>
-    `<span class="chip${zustand.maerkte.includes(m.key) ? " an" : ""}" data-key="${m.key}">${esc(m.name)}</span>`
-  ).join("");
-  document.querySelectorAll(".chip").forEach(c => c.onclick = async () => {
-    const k = c.dataset.key;
-    const neu = zustand.maerkte.includes(k) ? zustand.maerkte.filter(x => x !== k) : [...zustand.maerkte, k];
-    if (!neu.length) { status("Mindestens ein Markt muss an sein.", "fehler"); return; }
-    zustand.maerkte = neu;
-    zeichneMaerkte();
-    await speichern();
+  const box = $("#maerkte");
+  if (!zustand.haendler.length) {
+    box.innerHTML = `<div class="hinweis">Keine Märkte geladen.</div>`;
+    return;
+  }
+  box.innerHTML = zustand.haendler.map((h, i) => {
+    const an = istGewaehlt(h);
+    return `<label class="markt${an ? "" : " aus"}" title="${esc(h.name)}">
+      <input type="checkbox" data-i="${i}"${an ? " checked" : ""}>
+      <span class="mname">${esc(h.name)}</span><span class="anz">${h.anzahl}</span></label>`;
+  }).join("");
+  box.querySelectorAll("input").forEach(cb => cb.onchange = async () => {
+    const h = zustand.haendler[+cb.dataset.i];
+    if (cb.checked) {
+      zustand.auswahl.push({ id: h.id, name: h.name });
+    } else {
+      if (zustand.auswahl.length === 1) { cb.checked = true; status("Mindestens ein Markt muss angehakt sein.", "fehler"); return; }
+      zustand.auswahl = zustand.auswahl.filter(a => !(String(a.id) === String(h.id) || a.name === h.name));
+    }
+    cb.closest(".markt").classList.toggle("aus", !cb.checked);
+    await api.auswahl_speichern(zustand.auswahl);
   });
 }
 
-async function speichern() {
-  const r = await api.einstellungen_speichern($("#plz").value.trim(), zustand.maerkte);
-  if (!r.ok) status(r.fehler, "fehler");
+async function maerkteLaden() {
+  status("Lade Märkte für PLZ " + $("#plz").value.trim() + " …", "lade");
+  const r = await api.haendler_laden();
+  if (!r.ok) { status(r.fehler, "fehler"); return; }
+  zustand.haendler = r.haendler;
+  zustand.auswahl = r.auswahl;
+  zeichneMaerkte();
+  status(`${r.haendler.length} Märkte mit aktuellen Angeboten, ${r.auswahl.length} angehakt.`);
+}
+
+async function alleKeine(alle) {
+  if (!zustand.haendler.length) return;
+  if (alle) {
+    zustand.auswahl = zustand.haendler.map(h => ({ id: h.id, name: h.name }));
+    await api.auswahl_speichern(zustand.auswahl);
+    zeichneMaerkte();
+  } else {
+    // nichts speichern, solange nichts angehakt ist: erst beim ersten Haken
+    zustand.auswahl = [];
+    zeichneMaerkte();
+    status("Jetzt die gewünschten Märkte anhaken.");
+  }
 }
 
 async function zeichneMerkliste() {
@@ -223,9 +272,8 @@ async function merken() {
 window.addEventListener("pywebviewready", async () => {
   api = window.pywebview.api;
   const s = await api.start();
-  zustand.maerkte = s.maerkte; zustand.alle = s.alle_maerkte;
+  zustand.auswahl = s.auswahl;
   $("#plz").value = s.plz;
-  zeichneMaerkte();
   await zeichneMerkliste();
   $("#suchen").onclick = suchen;
   $("#merken").onclick = merken;
@@ -233,10 +281,19 @@ window.addEventListener("pywebviewready", async () => {
   $("#ordner").onclick = e => { e.preventDefault(); api.datenordner_oeffnen(); };
   $("#begriff").addEventListener("keydown", e => { if (e.key === "Enter") suchen(); });
   $("#maxpreis").addEventListener("keydown", e => { if (e.key === "Enter") suchen(); });
-  $("#plz").addEventListener("change", async () => {
-    if (!/^\d{5}$/.test($("#plz").value.trim())) { status("PLZ muss fünfstellig sein.", "fehler"); return; }
-    await speichern(); status("PLZ gespeichert.");
-  });
+  const plzLaden = async () => {
+    const plz = $("#plz").value.trim();
+    if (!/^\d{5}$/.test(plz)) { status("PLZ muss fünfstellig sein.", "fehler"); return; }
+    const r = await api.plz_speichern(plz);
+    if (!r.ok) { status(r.fehler, "fehler"); return; }
+    await maerkteLaden();
+  };
+  $("#plzok").onclick = plzLaden;
+  $("#plz").addEventListener("keydown", e => { if (e.key === "Enter") plzLaden(); });
+  $("#malle").onclick = e => { e.preventDefault(); alleKeine(true); };
+  $("#mkeine").onclick = e => { e.preventDefault(); alleKeine(false); };
+  $("#mneu").onclick = e => { e.preventDefault(); maerkteLaden(); };
+  await maerkteLaden();
   merklistePruefen(true);
 });
 </script>

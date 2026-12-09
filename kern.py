@@ -216,6 +216,7 @@ class Marktguru:
             self._keys = (os.environ["MARKTGURU_APIKEY"], os.environ["MARKTGURU_CLIENTKEY"])
         self._cache: dict[tuple[str, str], tuple[float, list[dict]]] = {}
         self.letzte_statistik: list[dict] = []
+        self._facetten: dict[tuple[str, str, str], list[dict]] = {}
 
     # -- Schlüssel ---------------------------------------------------------
     def _hole_keys(self) -> tuple[str, str]:
@@ -250,8 +251,10 @@ class Marktguru:
         return self._keys
 
     # -- Suche -------------------------------------------------------------
-    def suche_roh(self, begriff: str, plz: str, limit: int = 300) -> list[dict]:
-        schluessel = (begriff.lower().strip(), str(plz))
+    def suche_roh(
+        self, begriff: str, plz: str, limit: int = 300, haendler_id: int | str | None = None
+    ) -> list[dict]:
+        schluessel = (begriff.lower().strip(), str(plz), str(haendler_id or ""))
         jetzt = time.time()
         if schluessel in self._cache and jetzt - self._cache[schluessel][0] < CACHE_SEKUNDEN:
             return self._cache[schluessel][1]
@@ -260,7 +263,9 @@ class Marktguru:
         offset = 0
         self.letzte_statistik = []
         for _ in range(5):  # max. 5 Seiten
-            daten = self._anfrage(begriff, plz, limit, offset)
+            daten = self._anfrage(begriff, plz, limit, offset, haendler_id)
+            if offset == 0:
+                self._facetten[schluessel] = (daten.get("filters") or {}).get("retailers") or []
             seite = daten.get("results") or []
             ergebnisse.extend(seite)
             gesamt = daten.get("totalResults") or len(ergebnisse)
@@ -271,8 +276,12 @@ class Marktguru:
         self._cache[schluessel] = (jetzt, ergebnisse)
         return ergebnisse
 
-    def _anfrage(self, begriff: str, plz: str, limit: int, offset: int) -> dict:
+    def _anfrage(
+        self, begriff: str, plz: str, limit: int, offset: int, haendler_id: int | str | None = None
+    ) -> dict:
         params = {"as": "web", "q": begriff, "zipCode": str(plz), "limit": limit, "offset": offset}
+        if haendler_id:
+            params["retailerIds"] = str(haendler_id)
         for versuch in range(2):
             api, client = self._keys_holen(neu=versuch > 0)
             try:
@@ -303,16 +312,27 @@ class Marktguru:
         maerkte: list[str] | None = None,
         max_preis: float | None = None,
         nur_gueltige: bool = True,
+        haendler: list[dict] | None = None,
     ) -> list[Angebot]:
-        """Sucht, filtert nach Märkten/Preis/Gültigkeit und sortiert nach Grundpreis."""
-        roh = self.suche_roh(begriff, plz)
-        erlaubte = set(maerkte) if maerkte else None
+        """Sucht, filtert nach Märkten/Preis/Gültigkeit und sortiert nach Grundpreis.
+
+        maerkte:  feste Kürzel aus MAERKTE (Bot/CLI)
+        haendler: frei gewählte Händler [{"id": .., "name": ..}] aus haendler_liste() (Desktop).
+                  Hat ein gewählter Händler laut Marktguru Treffer, die in der allgemeinen
+                  Suche fehlen, wird er gezielt per retailerIds nachgefragt.
+        """
+        roh = list(self.suche_roh(begriff, plz))
+        if haendler:
+            roh = self._ergaenze_haendler(begriff, plz, roh, haendler)
+        erlaubte = set(maerkte) if (maerkte and not haendler) else None
         jetzt = datetime.now(timezone.utc)
         ergebnis: list[Angebot] = []
         gesehen: set[int] = set()
         for o in roh:
             a = _baue_angebot(o)
             if a is None or a.id in gesehen:
+                continue
+            if haendler and not _passt_zu_haendler(o, haendler):
                 continue
             if erlaubte is not None and a.markt_key not in erlaubte:
                 continue
@@ -324,6 +344,34 @@ class Marktguru:
             ergebnis.append(a)
         return sortiere(ergebnis)
 
+    def _ergaenze_haendler(self, begriff: str, plz: str, roh: list[dict], haendler: list[dict]) -> list[dict]:
+        facetten = self._facetten.get((begriff.lower().strip(), str(plz), ""), [])
+        anzahl = {str(f.get("id")): int(f.get("resultsCount") or 0) for f in facetten}
+        for h in haendler:
+            hid = str(h.get("id") or "")
+            if not hid or anzahl.get(hid, 0) == 0:
+                continue
+            if any(_passt_zu_haendler(o, [h]) for o in roh):
+                continue
+            roh.extend(self.suche_roh(begriff, plz, haendler_id=hid))
+        return roh
+
+    def haendler_liste(self, plz: str, probe: tuple[str, ...] = (
+        "Milch", "Brot", "Butter", "Kaffee", "Käse", "Wasser", "Obst", "Fleisch", "Waschmittel",
+    )) -> list[dict]:
+        """Händler, die für diese PLZ aktuell Angebote haben, mit Trefferzahl.
+        Marktguru liefert dafür keinen eigenen Aufruf, also werden die Händler-Facetten
+        mehrerer Allerweltsbegriffe zusammengeführt."""
+        gesamt: dict[str, dict] = {}
+        for begriff in probe:
+            # direkt, nicht über suche_roh: sonst läge ein 1-Treffer-Ergebnis im Suchcache
+            daten = self._anfrage(begriff, plz, 1, 0)
+            for f in (daten.get("filters") or {}).get("retailers") or []:
+                hid = str(f.get("id"))
+                eintrag = gesamt.setdefault(hid, {"id": f.get("id"), "name": f.get("name", "?"), "anzahl": 0})
+                eintrag["anzahl"] += int(f.get("resultsCount") or 0)
+        return sorted(gesamt.values(), key=lambda e: (-e["anzahl"], e["name"].lower()))
+
     def haendler(self, begriff: str, plz: str) -> dict[str, str]:
         """Alle Händler (uniqueName -> Name), die zu einem Suchbegriff auftauchen. Zur Fehlersuche."""
         out: dict[str, str] = {}
@@ -331,6 +379,22 @@ class Marktguru:
             for adv in o.get("advertisers") or []:
                 out[adv.get("uniqueName", "?")] = adv.get("name", "?")
         return dict(sorted(out.items()))
+
+
+def _norm(text: str) -> str:
+    t = (text or "").lower()
+    for a, b in {"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"}.items():
+        t = t.replace(a, b)
+    return re.sub(r"[^a-z0-9]", "", t)
+
+
+def _passt_zu_haendler(offer: dict, haendler: list[dict]) -> bool:
+    ids = {str(h.get("id")) for h in haendler if h.get("id") is not None}
+    namen = {_norm(h.get("name", "")) for h in haendler}
+    for adv in offer.get("advertisers") or []:
+        if str(adv.get("id")) in ids or _norm(adv.get("name", "")) in namen:
+            return True
+    return False
 
 
 def _suche_schluessel(daten, name: str):
@@ -534,13 +598,15 @@ class Treffer:
     angebote: list[Angebot]
 
 
-def pruefe_alarme(db: Datenbank, mg: Marktguru, user_id: str | None = None) -> list[Treffer]:
+def pruefe_alarme(
+    db: Datenbank, mg: Marktguru, user_id: str | None = None, haendler: list[dict] | None = None
+) -> list[Treffer]:
     """Liefert neue Treffer je Alarm. Markiert NICHTS als gemeldet, das macht der Absender
     erst nach erfolgreichem Versand (db.markiere_gemeldet)."""
     treffer: list[Treffer] = []
     for alarm in db.alarme(user_id):
         n = db.nutzer(alarm["user_id"])
-        angebote = mg.suche(alarm["begriff"], n["plz"], n["maerkte"], alarm["max_preis"])
+        angebote = mg.suche(alarm["begriff"], n["plz"], n["maerkte"], alarm["max_preis"], haendler=haendler)
         neu = [a for a in angebote if not db.schon_gemeldet(alarm["id"], a.id)]
         if neu:
             treffer.append(

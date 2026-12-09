@@ -43,7 +43,6 @@ log = logging.getLogger("angebote")
 
 try:
     from kern import (  # noqa: E402
-        MAERKTE,
         Angebot,
         Datenbank,
         Marktguru,
@@ -62,6 +61,31 @@ except Exception:
 
 NUTZER = "desktop"
 APP_NAME = "Angebote"
+AUSWAHL_DATEI = DATEN_DIR / "maerkte.json"
+
+
+def lade_auswahl() -> list[dict]:
+    """Angehakte Märkte [{"id":..,"name":..}] aus daten/maerkte.json."""
+    import json
+    try:
+        daten = json.loads(AUSWAHL_DATEI.read_text(encoding="utf-8"))
+        return [h for h in daten.get("auswahl", []) if isinstance(h, dict) and h.get("name")]
+    except (OSError, ValueError):
+        return []
+
+
+def speichere_auswahl(auswahl: list[dict]) -> None:
+    import json
+    AUSWAHL_DATEI.write_text(
+        json.dumps({"auswahl": auswahl}, ensure_ascii=False, indent=1), encoding="utf-8"
+    )
+
+
+def ist_standardmarkt(name: str) -> bool:
+    """Für die erste Vorauswahl: die üblichen Supermärkte und Discounter."""
+    from kern import _norm
+    n = _norm(name)
+    return any(n.startswith(p) for p in ("aldi", "rewe", "lidl", "netto", "kaufland", "edeka", "penny", "ecenter"))
 
 
 def angebot_json(a: Angebot) -> dict:
@@ -90,20 +114,35 @@ class Api:
 
     def start(self) -> dict:
         n = self.db.nutzer(NUTZER)
-        return {
-            "plz": n["plz"],
-            "maerkte": n["maerkte"],
-            "alle_maerkte": [{"key": k, "name": v["name"]} for k, v in MAERKTE.items()],
-            "datenordner": str(DATEN_DIR),
-        }
+        return {"plz": n["plz"], "auswahl": lade_auswahl(), "datenordner": str(DATEN_DIR)}
 
-    def einstellungen_speichern(self, plz: str, maerkte: list[str]) -> dict:
+    def plz_speichern(self, plz: str) -> dict:
         try:
             self.db.setze_plz(NUTZER, plz)
-            self.db.setze_maerkte(NUTZER, [m for m in maerkte if m in MAERKTE])
             return {"ok": True}
         except ValueError as ex:
             return {"ok": False, "fehler": str(ex)}
+
+    def haendler_laden(self) -> dict:
+        """Alle Händler mit aktuellen Angeboten für die gespeicherte PLZ."""
+        n = self.db.nutzer(NUTZER)
+        try:
+            liste = self.mg.haendler_liste(n["plz"])
+        except MarktguruFehler as ex:
+            return {"ok": False, "fehler": str(ex)}
+        except Exception as ex:
+            log.exception("Händler laden")
+            return {"ok": False, "fehler": f"Unerwarteter Fehler: {ex}"}
+        auswahl = lade_auswahl()
+        if not auswahl and not AUSWAHL_DATEI.exists():
+            # allererster Start: übliche Supermärkte vorauswählen
+            auswahl = [{"id": h["id"], "name": h["name"]} for h in liste if ist_standardmarkt(h["name"])]
+            speichere_auswahl(auswahl)
+        return {"ok": True, "haendler": liste, "auswahl": auswahl}
+
+    def auswahl_speichern(self, auswahl: list[dict]) -> dict:
+        speichere_auswahl([{"id": h.get("id"), "name": h.get("name")} for h in auswahl if h.get("name")])
+        return {"ok": True}
 
     def suche(self, begriff: str, max_preis=None) -> dict:
         begriff = (begriff or "").strip()
@@ -115,7 +154,7 @@ class Api:
         except ValueError:
             return {"ok": False, "fehler": "Höchstpreis ist keine Zahl."}
         try:
-            angebote = self.mg.suche(begriff, n["plz"], n["maerkte"], mp)
+            angebote = self.mg.suche(begriff, n["plz"], None, mp, haendler=lade_auswahl() or None)
         except MarktguruFehler as ex:
             log.error("Suche '%s': %s", begriff, ex)
             return {"ok": False, "fehler": str(ex)}
@@ -145,7 +184,7 @@ class Api:
     def merkliste_pruefen(self) -> dict:
         """Neue Treffer je Eintrag. Markiert sie nicht, das macht gesehen()."""
         try:
-            treffer = pruefe_alarme(self.db, self.mg, NUTZER)
+            treffer = pruefe_alarme(self.db, self.mg, NUTZER, haendler=lade_auswahl() or None)
         except MarktguruFehler as ex:
             return {"ok": False, "fehler": str(ex)}
         except Exception as ex:
