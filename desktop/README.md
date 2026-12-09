@@ -39,6 +39,9 @@ Für die Hintergrundprüfung `aufgabe_einrichten.bat` neben die exe legen.
 ## Bedienung
 
 - Suchbegriff eingeben, Enter. Optional Höchstpreis in Euro.
+- Suchsyntax: `OR` = oder (`gefrierbeutel OR gefriertüten`), `*` = Platzhalter (`frosta*`),
+  `"..."` = genau diese Wortfolge. `AND` und `NOT` versteht Marktguru nicht. Geht auch auf der Merkliste.
+- Produktnamen mit Pfeil haben einen Link zur Händlerseite, der im Standardbrowser aufgeht.
 - PLZ eingeben, "Laden": Es erscheinen alle Märkte, die für diese PLZ bei Marktguru aktuelle Angebote haben,
   mit Trefferzahl. Gesucht wird nur in den angehakten. Beim ersten Laden sind die üblichen Supermärkte
   und Discounter vorausgewählt. Änderungen werden sofort gespeichert.

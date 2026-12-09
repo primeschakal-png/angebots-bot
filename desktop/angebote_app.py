@@ -108,6 +108,7 @@ def angebot_json(a: Angebot) -> dict:
         "bis": a.gueltig_bis.isoformat() if a.gueltig_bis else "",
         "kategorien": a.kategorien,
         "alle_ids": [a.id] + a.weitere_ids,
+        "link": a.link,
     }
 
 
@@ -213,6 +214,13 @@ class Api:
     def gesehen(self, alarm_id: int, offer_ids: list[int]) -> dict:
         self.db.markiere_gemeldet(int(alarm_id), [int(x) for x in offer_ids])
         return {"ok": True}
+
+    def link_oeffnen(self, url: str) -> None:
+        """Öffnet die Händlerseite im Standardbrowser (nicht im Programmfenster)."""
+        import re
+        import webbrowser
+        if isinstance(url, str) and re.match(r"(?i)^https?://", url):
+            webbrowser.open(url)
 
     def datenordner_oeffnen(self) -> None:
         if sys.platform.startswith("win"):

@@ -131,6 +131,7 @@ class Angebot:
     bild: str = field(default="")
     kategorien: list[str] = field(default_factory=list)
     weitere_ids: list[int] = field(default_factory=list)  # zusammengefasste Dubletten
+    link: str = ""  # Händlerseite zum Angebot, falls Marktguru eine liefert
 
     @property
     def preis_text(self) -> str:
@@ -456,7 +457,14 @@ def _baue_angebot(o: dict) -> Angebot | None:
         kategorien=list(dict.fromkeys(
             c.get("name") for c in o.get("categories") or [] if isinstance(c, dict) and c.get("name")
         )),
+        link=_sicherer_link(o.get("externalUrl")),
     )
+
+
+def _sicherer_link(url) -> str:
+    """Nur echte http(s)-Adressen durchlassen."""
+    url = (url or "").strip() if isinstance(url, str) else ""
+    return url if re.match(r"(?i)^https?://[^\s]+$", url) else ""
 
 
 def _zahl(w) -> float | None:

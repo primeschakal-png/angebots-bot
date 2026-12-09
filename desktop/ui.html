@@ -87,6 +87,9 @@
   table.liste .gp { color: var(--dim); }
   table.liste .bis { white-space: nowrap; color: var(--dim); font-size: 12px; }
   table.liste .karte-hinweis { color: var(--gelb); display: block; }
+  a.hlink { color: inherit; text-decoration: none; border-bottom: 1px dotted var(--dim); cursor: pointer; }
+  a.hlink:hover { color: var(--akzent); border-bottom-color: var(--akzent); }
+  a.hlink::after { content: " \2197"; font-size: 11px; color: var(--dim); }
   .karte { background: var(--panel); border: 1px solid var(--rand); border-radius: 8px;
            display: flex; flex-direction: column; overflow: hidden; min-height: 270px; }
   .karte.neu { border-color: var(--akzent); }
@@ -138,7 +141,9 @@
 
 <main>
   <div class="suchleiste">
-    <input type="text" id="begriff" placeholder="Was suchst du? z.B. Gefrierbeutel" autofocus>
+    <input type="text" id="begriff" autofocus
+           placeholder='Was suchst du? z.B. gefrierbeutel OR gefriertüten, frosta*, "jacobs krönung"'
+           title='Suchsyntax: OR = oder (gefrierbeutel OR gefriertüten), * = Platzhalter (frosta*), "..." = genau diese Wortfolge. AND und NOT versteht Marktguru nicht.'>
     <input type="text" id="maxpreis" placeholder="max. €">
     <button class="primaer" id="suchen">Suchen</button>
     <button id="merken" title="Begriff mit Höchstpreis auf die Merkliste">Merken</button>
@@ -174,7 +179,7 @@ function karteHtml(a, neu) {
     <div class="bild"><img src="${esc(a.bild)}" loading="lazy" onerror="this.style.display='none'"></div>
     <div class="inhalt">
       <div class="kmarkt">${esc(a.markt)}</div>
-      <div class="titel">${esc(a.titel)}</div>
+      <div class="titel">${titelHtml(a)}</div>
       <div class="preiszeile">
         <span class="preis">${esc(a.preis)}</span>
         ${a.alter_preis ? `<span class="alt">${esc(a.alter_preis)}</span>` : ""}
@@ -186,6 +191,20 @@ function karteHtml(a, neu) {
       </div>
     </div></div>`;
 }
+
+// Titel mit Händlerlink, falls vorhanden; geöffnet wird im Standardbrowser
+function titelHtml(a) {
+  if (!a.link) return esc(a.titel);
+  return `<a class="hlink" data-link="${esc(a.link)}" title="Beim Händler ansehen">${esc(a.titel)}</a>`;
+}
+
+document.addEventListener("click", e => {
+  const l = e.target.closest("a.hlink");
+  if (!l) return;
+  e.preventDefault();
+  e.stopPropagation();
+  api.link_oeffnen(l.dataset.link);
+});
 
 function setzeAnsicht(a, neuZeichnen = true) {
   ansicht = a;
@@ -252,7 +271,7 @@ function zeilenHtml(a, neu) {
   return `<tr class="${neu ? "neu" : ""}">
     <td class="m">${esc(a.markt)}</td>
     <td><div class="prod"><img src="${esc(a.bild)}" loading="lazy" onerror="this.style.visibility='hidden'">
-      <div><div>${esc(a.titel)}</div><div class="beschr" title="${esc(a.beschreibung)}">${esc(a.beschreibung)}</div></div></div></td>
+      <div><div>${titelHtml(a)}</div><div class="beschr" title="${esc(a.beschreibung)}">${esc(a.beschreibung)}</div></div></div></td>
     <td class="r"><span class="preis">${esc(a.preis)}</span>${a.alter_preis ? `<span class="alt">${esc(a.alter_preis)}</span>` : ""}</td>
     <td class="r gp">${esc(a.grundpreis)}</td>
     <td class="bis">${esc(a.gueltig)}${a.karte ? `<span class="karte-hinweis">nur mit App/Karte</span>` : ""}</td>
